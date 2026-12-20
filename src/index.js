@@ -1,24 +1,105 @@
 import http from 'node:http';
 
 const PORT = Number(process.env.PORT ?? 3000);
+const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES ?? 1024 * 1024);
 
-function sendJson(res, statusCode, payload) {
+class HttpError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json',
     'Content-Length': Buffer.byteLength(body),
+    ...extraHeaders,
   });
   res.end(body);
 }
 
-const server = http.createServer((req, res) => {
-  console.log(`${req.method} ${req.url}`);
+function getPathname(reqUrl) {
+    return new URL(reqUrl, 'http://localhost').pathname;
+}
 
-  if (req.method === 'GET' && req.url === '/health') {
-    return sendJson(res, 200, { status: 'ok' });
+function readBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const declaredLength = Number(req.headers['content-length']);
+    if (declaredLength > maxBytes) {
+      return reject(new HttpError(413, 'Payload Too Large'));
+    }
+
+    const chunks = [];
+    let receivedBytes = 0;
+    let tooLarge = false;
+
+    req.on('data', (chunk) => {
+      if (tooLarge) return;
+      receivedBytes += chunk.length;
+      if (receivedBytes > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0; // release memory already collected
+        return reject(new HttpError(413, 'Payload Too Large'));
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function handleHealth(req, res) {
+  sendJson(res, 200, { status: 'ok' });
+}
+
+async function handleEcho(req, res) {
+  const raw = await readBody(req, MAX_BODY_BYTES);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, 'Invalid JSON');
   }
+  sendJson(res, 200, { received: parsed });
+}
 
-  sendJson(res, 404, { error: 'Not Found' });
+// path -> (method -> handler)
+const routes = new Map([
+  ['/health', new Map([['GET', handleHealth]])],
+  ['/echo', new Map([['POST', handleEcho]])],
+]);
+
+async function handleRequest(req, res) {
+  const pathname = getPathname(req.url);
+  const methods = routes.get(pathname);
+
+  if (!methods) {
+    throw new HttpError(404, 'Not Found');
+  }
+  const handler = methods.get(req.method);
+  if (!handler) {
+    const allow = [...methods.keys()].join(', ');
+    return sendJson(res, 405, { error: 'Method Not Allowed' }, { Allow: allow });
+  }
+  await handler(req, res);
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    await handleRequest(req, res);
+  } catch (err) {
+    if (res.headersSent) {
+      return res.destroy();
+    }
+    if (err instanceof HttpError) {
+      const headers = err.statusCode === 413 ? { Connection: 'close' } : {};
+      return sendJson(res, err.statusCode, { error: err.message }, headers);
+    }
+    console.error('Unhandled error:', err);
+    sendJson(res, 500, { error: 'Internal Server Error' });
+  }
 });
 
 server.listen(PORT, () => {
