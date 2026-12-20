@@ -65,10 +65,26 @@ async function handleEcho(req, res) {
   sendJson(res, 200, { received: parsed });
 }
 
+function fibonacci(n) {
+  return n < 2 ? n : fibonacci(n - 1) + fibonacci(n - 2);
+}
+
+function handleCpuSync(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const n = Number(url.searchParams.get('n') ?? 38);
+  if (!Number.isInteger(n) || n < 1 || n > 45) {
+    throw new HttpError(400, 'n must be an integer between 1 and 45');
+  }
+  const startedAt = performance.now();
+  const result = fibonacci(n); // synchronous: blocks the event loop
+  sendJson(res, 200, { n, result, tookMs: Math.round(performance.now() - startedAt) });
+}
+
 // path -> (method -> handler)
 const routes = new Map([
   ['/health', new Map([['GET', handleHealth]])],
   ['/echo', new Map([['POST', handleEcho]])],
+  ['/cpu-sync', new Map([['GET', handleCpuSync]])],
 ]);
 
 async function handleRequest(req, res) {
