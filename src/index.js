@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { Worker } from 'node:worker_threads';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES ?? 1024 * 1024);
@@ -80,11 +81,52 @@ function handleCpuSync(req, res) {
   sendJson(res, 200, { n, result, tookMs: Math.round(performance.now() - startedAt) });
 }
 
+function parseFibN(reqUrl) {
+  const url = new URL(reqUrl, 'http://localhost');
+  const n = Number(url.searchParams.get('n') ?? 38);
+  if (!Number.isInteger(n) || n < 1 || n > 45) {
+    throw new HttpError(400, 'n must be an integer between 1 and 45');
+  }
+  return n;
+}
+
+const fibWorker = new Worker(new URL('./fib-worker.js', import.meta.url));
+const pendingJobs = new Map(); // id -> { resolve, reject }
+let nextJobId = 0;
+
+fibWorker.on('message', ({ id, result }) => {
+  const job = pendingJobs.get(id);
+  pendingJobs.delete(id);
+  job?.resolve(result);
+});
+
+fibWorker.on('error', (err) => {
+  console.error('Worker error:', err);
+  for (const job of pendingJobs.values()) job.reject(err);
+  pendingJobs.clear();
+});
+
+function runFibInWorker(n) {
+  return new Promise((resolve, reject) => {
+    const id = nextJobId++;
+    pendingJobs.set(id, { resolve, reject });
+    fibWorker.postMessage({ id, n });
+  });
+}
+
+async function handleCpuWorker(req, res) {
+  const n = parseFibN(req.url);
+  const startedAt = performance.now();
+  const result = await runFibInWorker(n);
+  sendJson(res, 200, { n, result, tookMs: Math.round(performance.now() - startedAt) });
+}
+
 // path -> (method -> handler)
 const routes = new Map([
   ['/health', new Map([['GET', handleHealth]])],
   ['/echo', new Map([['POST', handleEcho]])],
   ['/cpu-sync', new Map([['GET', handleCpuSync]])],
+  ['/cpu-worker', new Map([['GET', handleCpuWorker]])],
 ]);
 
 async function handleRequest(req, res) {
