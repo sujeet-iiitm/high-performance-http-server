@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { Worker } from 'node:worker_threads';
+import { WorkerPool, QueueFullError } from './worker-pool.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES ?? 1024 * 1024);
@@ -90,35 +91,28 @@ function parseFibN(reqUrl) {
   return n;
 }
 
-const fibWorker = new Worker(new URL('./fib-worker.js', import.meta.url));
-const pendingJobs = new Map(); // id -> { resolve, reject }
-let nextJobId = 0;
-
-fibWorker.on('message', ({ id, result }) => {
-  const job = pendingJobs.get(id);
-  pendingJobs.delete(id);
-  job?.resolve(result);
+const fibPool = new WorkerPool({
+  file: new URL('./fib-worker.js', import.meta.url),
+  size: Number(process.env.WORKER_POOL_SIZE ?? 2),
+  maxQueue: Number(process.env.QUEUE_MAX ?? 4),
 });
-
-fibWorker.on('error', (err) => {
-  console.error('Worker error:', err);
-  for (const job of pendingJobs.values()) job.reject(err);
-  pendingJobs.clear();
-});
-
-function runFibInWorker(n) {
-  return new Promise((resolve, reject) => {
-    const id = nextJobId++;
-    pendingJobs.set(id, { resolve, reject });
-    fibWorker.postMessage({ id, n });
-  });
-}
 
 async function handleCpuWorker(req, res) {
   const n = parseFibN(req.url);
   const startedAt = performance.now();
-  const result = await runFibInWorker(n);
-  sendJson(res, 200, { n, result, tookMs: Math.round(performance.now() - startedAt) });
+  try {
+    const result = await fibPool.run({ n });
+    sendJson(res, 200, { n, result, totalMs: Math.round(performance.now() - startedAt) });
+  } catch (err) {
+    if (err instanceof QueueFullError) {
+      return sendJson(res, 503, { error: 'Server busy, retry later' }, { 'Retry-After': '1' });
+    }
+    throw err;
+  }
+}
+
+function handleStats(req, res) {
+  sendJson(res, 200, fibPool.stats);
 }
 
 // path -> (method -> handler)
@@ -127,6 +121,7 @@ const routes = new Map([
   ['/echo', new Map([['POST', handleEcho]])],
   ['/cpu-sync', new Map([['GET', handleCpuSync]])],
   ['/cpu-worker', new Map([['GET', handleCpuWorker]])],
+  ['/stats', new Map([['GET', handleStats]])],
 ]);
 
 async function handleRequest(req, res) {
