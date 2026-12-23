@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { Worker } from 'node:worker_threads';
 import { WorkerPool, QueueFullError } from './worker-pool.js';
+import { TokenBucketLimiter } from './rate-limiter.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES ?? 1024 * 1024);
@@ -115,6 +116,24 @@ function handleStats(req, res) {
   sendJson(res, 200, fibPool.stats);
 }
 
+const RATE_CAPACITY = Number(process.env.RATE_CAPACITY ?? 10);
+const limiter = new TokenBucketLimiter({
+  capacity: RATE_CAPACITY,
+  refillPerSec: Number(process.env.RATE_REFILL ?? 5),
+});
+limiter.startCleanup();
+
+function applyRateLimit(req, res) {
+  const clientKey = req.socket.remoteAddress ?? 'unknown';
+  const result = limiter.take(clientKey);
+  res.setHeader('X-RateLimit-Limit', RATE_CAPACITY);
+  res.setHeader('X-RateLimit-Remaining', result.remaining);
+  if (!result.allowed) {
+    res.setHeader('Retry-After', result.retryAfterSec);
+    throw new HttpError(429, 'Too Many Requests');
+  }
+}
+
 // path -> (method -> handler)
 const routes = new Map([
   ['/health', new Map([['GET', handleHealth]])],
@@ -125,6 +144,7 @@ const routes = new Map([
 ]);
 
 async function handleRequest(req, res) {
+  applyRateLimit(req,res);
   const pathname = getPathname(req.url);
   const methods = routes.get(pathname);
 
