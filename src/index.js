@@ -3,6 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { WorkerPool, QueueFullError } from './worker-pool.js';
 import { TokenBucketLimiter } from './rate-limiter.js';
 import { callDownstream } from './downstream.js';
+import { CircuitBreaker, CircuitOpenError } from './circuit-breaker.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES ?? 1024 * 1024);
@@ -114,7 +115,7 @@ async function handleCpuWorker(req, res) {
 }
 
 function handleStats(req, res) {
-  sendJson(res, 200, fibPool.stats);
+  sendJson(res, 200, { ...fibPool.stats, breaker: downstreamBreaker.state });
 }
 
 const RATE_CAPACITY = Number(process.env.RATE_CAPACITY ?? 10);
@@ -135,6 +136,11 @@ function applyRateLimit(req, res) {
   }
 }
 
+const downstreamBreaker = new CircuitBreaker({
+  failureThreshold: Number(process.env.BREAKER_THRESHOLD ?? 3),
+  resetTimeoutMs: Number(process.env.BREAKER_RESET_MS ?? 5000),
+});
+
 async function handleDownstream(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const delayMs = Number(url.searchParams.get('delay') ?? 100);
@@ -145,9 +151,14 @@ async function handleDownstream(req, res) {
 
   const signal = AbortSignal.timeout(Number(process.env.REQUEST_TIMEOUT_MS ?? 1000));
   try {
-    const result = await callDownstream({ delayMs, shouldFail, signal });
+    const result = await downstreamBreaker.call(() =>
+      callDownstream({ delayMs, shouldFail, signal })
+    );
     sendJson(res, 200, result);
   } catch (err) {
+    if (err instanceof CircuitOpenError) {
+      return sendJson(res, 503, { error: 'Downstream unavailable' }, { 'Retry-After': '5' });
+    }
     if (err.name === 'TimeoutError') {
       throw new HttpError(504, 'Downstream timed out');
     }
