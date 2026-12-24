@@ -123,7 +123,8 @@ const limiter = new TokenBucketLimiter({
   capacity: RATE_CAPACITY,
   refillPerSec: Number(process.env.RATE_REFILL ?? 5),
 });
-limiter.startCleanup();
+
+const cleanupTimer = limiter.startCleanup();
 
 function applyRateLimit(req, res) {
   const clientKey = req.socket.remoteAddress ?? 'unknown';
@@ -211,3 +212,29 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`Server listening on port ${PORT}`);
 });
+
+let shuttingDown = false;
+
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`${signal} received, shutting down...`);
+
+  const forceTimer = setTimeout(() => {
+    console.error('Graceful shutdown timed out, forcing exit');
+    process.exit(1);
+  }, Number(process.env.SHUTDOWN_TIMEOUT_MS ?? 10000));
+  forceTimer.unref();
+
+  server.close(); // naye connections band
+  server.closeIdleConnections(); // khali keep-alive connections band
+
+  await new Promise((resolve) => server.once('close', resolve)); // chalti requests khatam
+  await fibPool.close(); // workers band
+  clearInterval(cleanupTimer); // limiter timer band
+  console.log('Shutdown complete');
+  process.exit(0);
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
