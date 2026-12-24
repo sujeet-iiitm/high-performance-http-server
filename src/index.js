@@ -2,6 +2,7 @@ import http from 'node:http';
 import { Worker } from 'node:worker_threads';
 import { WorkerPool, QueueFullError } from './worker-pool.js';
 import { TokenBucketLimiter } from './rate-limiter.js';
+import { callDownstream } from './downstream.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES ?? 1024 * 1024);
@@ -134,6 +135,26 @@ function applyRateLimit(req, res) {
   }
 }
 
+async function handleDownstream(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const delayMs = Number(url.searchParams.get('delay') ?? 100);
+  const shouldFail = url.searchParams.get('fail') === '1';
+  if (!Number.isInteger(delayMs) || delayMs < 0 || delayMs > 10000) {
+    throw new HttpError(400, 'delay must be an integer between 0 and 10000');
+  }
+
+  const signal = AbortSignal.timeout(Number(process.env.REQUEST_TIMEOUT_MS ?? 1000));
+  try {
+    const result = await callDownstream({ delayMs, shouldFail, signal });
+    sendJson(res, 200, result);
+  } catch (err) {
+    if (err.name === 'TimeoutError') {
+      throw new HttpError(504, 'Downstream timed out');
+    }
+    throw err;
+  }
+}
+
 // path -> (method -> handler)
 const routes = new Map([
   ['/health', new Map([['GET', handleHealth]])],
@@ -141,6 +162,7 @@ const routes = new Map([
   ['/cpu-sync', new Map([['GET', handleCpuSync]])],
   ['/cpu-worker', new Map([['GET', handleCpuWorker]])],
   ['/stats', new Map([['GET', handleStats]])],
+  ['/downstream', new Map([['GET', handleDownstream]])],
 ]);
 
 async function handleRequest(req, res) {
