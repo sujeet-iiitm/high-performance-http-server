@@ -17,5 +17,8 @@
     "url": "https://github.com/sujeet-iiitm/high-performance-http-server/issues"
   },
   "homepage": "https://github.com/sujeet-iiitm/high-performance-http-server#readme",
-  "type": "module"
+  "type": "module",
+  "devDependencies": {
+    "autocannon": "^9.0.0"
+  }
 }
