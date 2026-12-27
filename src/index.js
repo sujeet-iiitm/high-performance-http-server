@@ -4,6 +4,7 @@ import { WorkerPool, QueueFullError } from './worker-pool.js';
 import { TokenBucketLimiter } from './rate-limiter.js';
 import { callDownstream } from './downstream.js';
 import { CircuitBreaker, CircuitOpenError } from './circuit-breaker.js';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES ?? 1024 * 1024);
@@ -167,6 +168,25 @@ async function handleDownstream(req, res) {
   }
 }
 
+const loopDelay = monitorEventLoopDelay({ resolution: 10 });
+loopDelay.enable();
+
+function handleMetrics(req, res) {
+  const toMs = (ns) => Math.round(ns / 1e4) / 100;
+  sendJson(res, 200, {
+    eventLoopDelayMs: {
+      p50: toMs(loopDelay.percentile(50)),
+      p99: toMs(loopDelay.percentile(99)),
+      max: toMs(loopDelay.max),
+    },
+    pool: fibPool.stats,
+    breaker: downstreamBreaker.state,
+    memoryMB: Math.round(process.memoryUsage().rss / 1024 / 1024),
+    uptimeSec: Math.round(process.uptime()),
+  });
+  loopDelay.reset();
+}
+
 // path -> (method -> handler)
 const routes = new Map([
   ['/health', new Map([['GET', handleHealth]])],
@@ -175,6 +195,7 @@ const routes = new Map([
   ['/cpu-worker', new Map([['GET', handleCpuWorker]])],
   ['/stats', new Map([['GET', handleStats]])],
   ['/downstream', new Map([['GET', handleDownstream]])],
+  ['/metrics', new Map([['GET', handleMetrics]])],
 ]);
 
 async function handleRequest(req, res) {
@@ -232,6 +253,7 @@ async function shutdown(signal) {
   await new Promise((resolve) => server.once('close', resolve)); // chalti requests khatam
   await fibPool.close(); // workers band
   clearInterval(cleanupTimer); // limiter timer band
+  loopDelay.disable();
   console.log('Shutdown complete');
   process.exit(0);
 }
