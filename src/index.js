@@ -6,6 +6,7 @@ import { callDownstream } from './downstream.js';
 import { CircuitBreaker, CircuitOpenError } from './circuit-breaker.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { loadConfig } from './config.js';
+import { createLogger } from './logger.js';
 
 let config;
 try {
@@ -14,6 +15,8 @@ try {
   console.error(err.message);
   process.exit(1);
 }
+
+const log = createLogger({ enabled: config.logRequests });
 
 const PORT = config.port;
 const MAX_BODY_BYTES = config.maxBodyBytes;
@@ -224,6 +227,15 @@ async function handleRequest(req, res) {
 }
 
 const server = http.createServer(async (req, res) => {
+  const startedAt = performance.now();
+  res.on('finish', () => {
+    log('info', 'request', {
+      method: req.method,
+      path: req.url,
+      status: res.statusCode,
+      durationMs: Math.round((performance.now() - startedAt) * 100) / 100,
+    });
+  });
   try {
     await handleRequest(req, res);
   } catch (err) {

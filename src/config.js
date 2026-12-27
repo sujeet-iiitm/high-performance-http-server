@@ -20,5 +20,6 @@ export function loadConfig() {
     breakerThreshold: readInt('BREAKER_THRESHOLD', 3, { min: 1 }),
     breakerResetMs: readInt('BREAKER_RESET_MS', 5000, { min: 1 }),
     shutdownTimeoutMs: readInt('SHUTDOWN_TIMEOUT_MS', 10000, { min: 1 }),
+    logRequests: process.env.LOG_REQUESTS !== '0',
   };
 }
