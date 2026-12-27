@@ -5,9 +5,18 @@ import { TokenBucketLimiter } from './rate-limiter.js';
 import { callDownstream } from './downstream.js';
 import { CircuitBreaker, CircuitOpenError } from './circuit-breaker.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { loadConfig } from './config.js';
 
-const PORT = Number(process.env.PORT ?? 3000);
-const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES ?? 1024 * 1024);
+let config;
+try {
+  config = loadConfig();
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
+
+const PORT = config.port;
+const MAX_BODY_BYTES = config.maxBodyBytes;
 
 class HttpError extends Error {
   constructor(statusCode, message) {
@@ -97,8 +106,8 @@ function parseFibN(reqUrl) {
 
 const fibPool = new WorkerPool({
   file: new URL('./fib-worker.js', import.meta.url),
-  size: Number(process.env.WORKER_POOL_SIZE ?? 2),
-  maxQueue: Number(process.env.QUEUE_MAX ?? 4),
+  size: config.workerPoolSize,
+  maxQueue: config.queueMax,
 });
 
 async function handleCpuWorker(req, res) {
@@ -119,10 +128,10 @@ function handleStats(req, res) {
   sendJson(res, 200, { ...fibPool.stats, breaker: downstreamBreaker.state });
 }
 
-const RATE_CAPACITY = Number(process.env.RATE_CAPACITY ?? 10);
+const RATE_CAPACITY = config.rateCapacity;
 const limiter = new TokenBucketLimiter({
   capacity: RATE_CAPACITY,
-  refillPerSec: Number(process.env.RATE_REFILL ?? 5),
+  refillPerSec: config.rateRefill,
 });
 
 const cleanupTimer = limiter.startCleanup();
@@ -139,8 +148,8 @@ function applyRateLimit(req, res) {
 }
 
 const downstreamBreaker = new CircuitBreaker({
-  failureThreshold: Number(process.env.BREAKER_THRESHOLD ?? 3),
-  resetTimeoutMs: Number(process.env.BREAKER_RESET_MS ?? 5000),
+  failureThreshold: config.breakerThreshold,
+  resetTimeoutMs: config.breakerResetMs,
 });
 
 async function handleDownstream(req, res) {
@@ -151,7 +160,7 @@ async function handleDownstream(req, res) {
     throw new HttpError(400, 'delay must be an integer between 0 and 10000');
   }
 
-  const signal = AbortSignal.timeout(Number(process.env.REQUEST_TIMEOUT_MS ?? 1000));
+  const signal = AbortSignal.timeout(config.requestTimeoutMs);
   try {
     const result = await downstreamBreaker.call(() =>
       callDownstream({ delayMs, shouldFail, signal })
@@ -244,7 +253,7 @@ async function shutdown(signal) {
   const forceTimer = setTimeout(() => {
     console.error('Graceful shutdown timed out, forcing exit');
     process.exit(1);
-  }, Number(process.env.SHUTDOWN_TIMEOUT_MS ?? 10000));
+  }, config.shutdownTimeoutMs);
   forceTimer.unref();
 
   server.close(); // naye connections band
